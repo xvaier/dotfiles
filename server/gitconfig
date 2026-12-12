@@ -1,0 +1,15 @@
+[alias]
+    s = status -b -s
+    gg = grep -n --color
+    heat = blame -M -C -C -C
+    lol = log --oneline --decorate
+    graph = log --oneline --graph --decorate
+    root = rev-parse --show-toplevel
+[diff]
+    colorMoved = default
+[merge]
+    conflictStyle = zdiff3
+[rerere]
+    enabled = true
+[include]
+    path = ~/.gitconfig.local

@@ -22,4 +22,6 @@ vim.opt.shiftwidth = 2
 vim.opt.expandtab = true
 vim.opt.smartindent = true
 vim.opt.timeoutlen = 300
-vim.opt.grepprg = "rg --vimgrep --smart-case"
+if vim.fn.executable("rg") == 1 then
+  vim.opt.grepprg = "rg --vimgrep --smart-case"
+end
