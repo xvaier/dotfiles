@@ -4,9 +4,6 @@
   "quietStartup": true,
   "tuiMode": "fullscreen",
   "showHardwareCursor": true,
-  "defaultTools": [
-    "+grep",
-    "+find"
-  ],
-  "lastChangelogVersion": "1.5.2"
+  "defaultTools": ["+grep", "+find"],
+  "hideThinkingBlock": true
 }

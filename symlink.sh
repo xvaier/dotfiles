@@ -57,12 +57,7 @@ link agents/claude/settings.json .claude/settings.json
 link agents/AGENTS.md .claude/CLAUDE.md
 link agents/claude/keybindings.json .claude/keybindings.json
 
-# ~/.pi also holds auth, sessions, caches, and installs. don't link the whole folder
-link agents/pi/settings.json .pi/agent/settings.json
-link agents/pi/keybindings.json .pi/agent/keybindings.json
-link agents/AGENTS.md .pi/agent/AGENTS.md
-link agents/pi/extensions .pi/agent/extensions
-link agents/pi/themes .pi/agent/themes
+"$DOTFILES/agents/pi/setup.sh" mac
 
 link_optional zsh/lib/flare.zsh .flare.zsh
 link_optional git/gitconfig-flare .gitconfig-flare

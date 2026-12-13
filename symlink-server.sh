@@ -59,4 +59,9 @@ link server/gitconfig "$HOME/.gitconfig"
 link git/global.gitignore "$config_home/git/ignore"
 link server/bash.sh "$config_home/dotfiles/server.bash"
 
+# Leave servers without Pi alone. A fresh login may not yet include ~/.local/bin.
+if command -v pi >/dev/null || [[ -x $HOME/.local/bin/pi || -x $HOME/.pi/agent/bin/pi ]]; then
+  "$dotfiles/agents/pi/setup.sh" server "$@"
+fi
+
 exit "$conflicts"

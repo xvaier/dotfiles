@@ -23,6 +23,8 @@ From a checkout of the public repository, kept in place for the symlinks:
 
 Existing paths are skipped and reported with exit status 1. Other links still install. Review conflicts manually; rerunning leaves the script's links alone. Configs use `$XDG_CONFIG_HOME` or `~/.config` by default, except for `~/.gitconfig`.
 
+If Pi is installed, this also runs the [Pi server profile](../agents/pi/README.md) using Python 3. It applies shared display preferences, keybindings, instructions and individual resource links without installing Mac-only extensions. With Rex and Pi on PATH it also sets up Rex's Pi skill. To update Pi alone, run `./agents/pi/setup.sh server` after reviewing and pulling changes.
+
 Build bat's theme cache after linking and whenever the theme changes:
 
 ```sh

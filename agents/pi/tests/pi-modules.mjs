@@ -10,7 +10,8 @@ import { pathToFileURL } from "node:url";
 const install = join(process.env.PI_CODING_AGENT_DIR || join(homedir(), ".pi/agent"), "install");
 const modules = process.env.PI_NODE_MODULES
   || join(install, "releases", readFileSync(join(install, "current-version"), "utf8").trim(), "node_modules");
-const anchor = pathToFileURL(join(modules, "pi-tests-anchor.js")).href;
+// npm may nest the TUI and typebox under Pi rather than hoisting them.
+const anchor = pathToFileURL(join(modules, "@earendil-works/pi-coding-agent/package.json")).href;
 
 registerHooks({
   resolve(specifier, context, next) {
