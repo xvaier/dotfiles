@@ -12,7 +12,7 @@ const shorten = (value: unknown) => {
 export function callTarget(name: string, args: Record<string, unknown>) {
   if (name === "bash") return singleLine(args.command);
   if (name === "grep" || name === "find") return `${singleLine(args.pattern)}${args.path ? ` in ${shorten(args.path)}` : ""}`;
-  return shorten(args.path ?? args.explanation ?? args.command ?? args.vmid ?? "");
+  return shorten(args.path ?? args.explanation ?? args.command ?? "");
 }
 
 export function minimalRenderer(name: string, original?: ToolRenderers): ToolRenderers {

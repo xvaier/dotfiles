@@ -4,15 +4,14 @@ Keep this public dotfiles repository free of private machine configuration. Trac
 
 ## Private files and backups
 
-`.gitignore` excludes `ssh/config.local`, `agents/pi/proxmox.local.json`, `privacy-patterns.local`, legacy `claude/` settings and the other files in `1password-files`. That manifest is public: use neutral titles and paths.
+`.gitignore` excludes `ssh/config.local`, `agents/pi/*.local.json`, `privacy-patterns.local`, legacy `claude/` settings and the other files in `1password-files`. That manifest is public: use neutral titles and paths.
 
-`ssh/config` loads the local file before generic defaults. Proxmox reads `PROXMOX_SSH_HOST`, then `proxmox.local.json` in `~/.pi/agent/` (or the custom Pi agent directory), and fails closed without configuration. See `agents/pi/proxmox.example.json`; use SSH agent authentication, not embedded credentials.
+`ssh/config` loads the local file before generic defaults. Use SSH agent authentication, not embedded credentials.
 
 `symlink.sh` restores missing files from existing 1Password Documents without overwriting local sources, then links configuration. Create each Document once:
 
 ```sh
 op document create ssh/config.local --title 'dotfiles: private ssh config' --vault Private
-op document create agents/pi/proxmox.local.json --title 'dotfiles: private host config' --vault Private
 op document create privacy-patterns.local --title 'dotfiles: private publication patterns' --vault Private
 ```
 
