@@ -1,0 +1,265 @@
+#!/usr/bin/env zsh
+# merge-watch
+# Follows the pipeline that runs on master or main after you merge a GitLab MR,
+# for every MR you merged in the last day, in any project. Each MR is a row,
+# and a Program Status (OSC 7501) record that Rex shows as activity: working
+# while the pipeline runs, blocked once it passed, error if it failed. A row
+# stays, across restarts, until you mark it as done.
+#
+# Keys: j/k or arrows move, d or enter marks done, o opens the pipeline,
+# r refreshes.
+#
+# merge-watch done KEY...  marks MRs as done, from anywhere
+# merge-watch list         prints the followed MRs as JSON, most urgent first
+# merge-watch pane         prints the Rex session and block of the watcher
+#
+# MERGE_WATCH_INTERVAL sets the poll seconds, MERGE_WATCH_LOOKBACK how many
+# hours back to look for merges, and MERGE_WATCH_BRANCHES the target branches.
+
+zmodload zsh/datetime
+path+=(/opt/homebrew/bin /usr/local/bin) # Rex runs actions with a bare PATH
+
+interval=${MERGE_WATCH_INTERVAL:-60}
+lookback=${MERGE_WATCH_LOOKBACK:-24}
+branches=(${=MERGE_WATCH_BRANCHES:-master main})
+grace=900 # seconds a merge may go without a pipeline before it is dropped
+state=${XDG_STATE_HOME:-$HOME/.local/state}/rex/merge-watch
+mkdir -p $state/done || exit 1
+
+# An MR's key is PROJECT_ID-IID. A file named after it in done/ marks it as
+# done, so marking never races with the watcher writing items.json.
+defs='
+def epoch: sub("\\.[0-9]+"; "") | fromdateiso8601;
+def phase($merged_at; $grace):
+  if . == "success" then "passed"
+  elif . == "manual" or . == "failed" then .
+  elif . == "canceled" or . == "canceling" or . == "skipped" then "canceled"
+  elif . != null then "running"
+  elif now - ($merged_at | epoch) > $grace then "none"
+  else "pending" end;
+def age: ([now - (.merged_at | epoch), 0] | max) as $s
+  | if $s < 3600 then "\($s / 60 | floor)m"
+    elif $s < 172800 then "\($s / 3600 | floor)h"
+    else "\($s / 86400 | floor)d" end;
+def summary: .target + " " + {
+  passed: "pipeline passed", manual: "pipeline is waiting on a manual job",
+  failed: "pipeline failed", canceled: "pipeline was canceled or skipped",
+  running: "pipeline is running", pending: "pipeline has not started"}[.status];
+def rows: to_entries
+  | map(select(.key | IN($ARGS.positional[]) | not))
+  | map(.value + {key, short: (.value.ref | sub("^.*/"; "")), age: (.value | age), summary: (.value | summary)})
+  | sort_by([{passed: 0, manual: 0, failed: 1, canceled: 1}[.status] // 2, .merged_at]);
+'
+
+marks() { reply=($state/done/*(N:t)) }
+
+watcher_pane() { # sets reply to the live watcher's pid, session and block
+  [[ -r $state/pane ]] || return 1
+  reply=("${(@f)$(<$state/pane)}")
+  [[ $reply[1] == <-> && $(ps -o command= -p $reply[1] 2>/dev/null) == *merge-watch* ]]
+}
+
+case $1 in
+  done)
+    shift
+    for key; do
+      [[ $key == <->-<-> ]] || { print -u2 "merge-watch: not an MR key: $key"; exit 1 }
+      : > $state/done/$key
+    done
+    exit ;;
+  list)
+    marks
+    jq -c "$defs rows" --args $reply 2>/dev/null < $state/items.json || print '[]'
+    exit ;;
+  pane)
+    watcher_pane || exit 1
+    print -l -- $reply[2] $reply[3]
+    exit ;;
+  '') ;;
+  *) print -u2 "usage: merge-watch [done KEY... | list | pane]"; exit 2 ;;
+esac
+
+if watcher_pane; then
+  print -u2 "merge-watch: already running (pid $reply[1])"
+  exit 1
+fi
+user=$(glab api user | jq -er .username) || exit 1
+print -l -- $$ "$REX_SESSION" "$REX_BLOCK" > $state/pane
+
+items=$(jq -c . $state/items.json 2>/dev/null)
+: ${items:='{}'}
+rows=() selected= problem= width=0 last=$EPOCHSECONDS
+typeset -A sent
+typeset -A pst=(passed blocked manual blocked failed error canceled error running working pending working)
+typeset -A color=(passed 32 manual 33 failed 31 canceled 31 running 34 pending 2)
+
+cleanup() {
+  printf '\e]7501;state=clear\a\e[?25h'
+  stty echo 2>/dev/null
+  rm -f $state/pane
+}
+trap cleanup EXIT
+trap 'exit 130' INT TERM HUP
+stty -echo 2>/dev/null
+print -n '\e[?25l'
+
+b64() { print -rn -- ${1//[[:cntrl:]]/ } | base64 | tr -d '\n' }
+
+report() { # report ID STATE [TITLE [MSG]], where an empty ID is the root record
+  local body="state=$2"
+  if [[ -n $1 ]]; then body+=":id=$1"; else body+=":app=merge-watch"; fi
+  [[ -n $3 ]] && body+=":title=$(b64 $3)"
+  [[ -n $4 ]] && body+=":msg=$(b64 $4)"
+  # Reports are sent only on change, so Rex doesn't alert again every poll
+  [[ ${sent[x$1]} == $body ]] && return
+  sent[x$1]=$body
+  printf '\e]7501;%s\a' $body
+}
+
+save() {
+  print -r -- $items > $state/items.json.tmp && mv -f $state/items.json.tmp $state/items.json
+}
+
+apply_done() { # drops the MRs marked as done, and fails if there were none
+  local -a gone
+  local key
+  marks
+  gone=(${(f)"$(jq -r 'keys[] | select(IN($ARGS.positional[]))' --args $reply <<< $items)"})
+  (( $#gone )) || return 1
+  for key in $gone; do
+    printf '\e]7501;state=clear:id=mr-%s\a' $key
+    unset "sent[xmr-$key]"
+  done
+  items=$(jq -c 'delpaths([$ARGS.positional[] | [.]])' --args $gone <<< $items)
+  save
+}
+
+poll() { # fails when GitLab can't be reached
+  local since merged line key phase url
+  local -a live f
+  since=$(jq -nr --argjson t $(( EPOCHSECONDS - lookback * 3600 )) '$t | todate')
+  merged=$(glab api "merge_requests?scope=all&state=merged&merge_user_username=$user&updated_after=$since&order_by=updated_at&per_page=100" 2>/dev/null |
+    jq -c --arg user $user --arg since $since '[.[]
+      | select(.merge_user.username == $user and .merged_at != null and .merged_at >= $since
+          and (.target_branch | IN($ARGS.positional[])))
+      | {key: "\(.project_id)-\(.iid)", value: {
+          project_id, iid, ref: .references.full, title: (.title | gsub("[[:cntrl:]]"; " ")), url: .web_url, target: .target_branch,
+          sha: (.merge_commit_sha // .squash_commit_sha // .sha), merged_at, status: "pending"}}]' \
+      --args $branches) || return 1
+  [[ -n $merged ]] || return 1
+
+  # A mark outlives its MR until the merge is too old to be found again
+  marks
+  live=(${(f)"$(jq -r '.[].key' <<< $merged)"})
+  for key in ${reply:|live}; do rm -f $state/done/$key; done
+  items=$(jq -c --argjson merged $merged 'reduce $merged[] as $m (.;
+      if has($m.key) or ($m.key | IN($ARGS.positional[])) then . else .[$m.key] = $m.value end)' \
+    --args $reply <<< $items)
+
+  # A failed pipeline is still polled, because a retry can turn it green
+  for line in ${(f)"$(jq -r 'to_entries[] | select(.value.status != "passed") | .value
+      | [.project_id, .iid, .sha, (.target | @uri), .merged_at] | join("\u001f")' <<< $items)"}; do
+    f=("${(@ps:\x1f:)line}")
+    key=$f[1]-$f[2]
+    phase=$(glab api "projects/$f[1]/pipelines?sha=$f[3]&ref=$f[4]&per_page=1" 2>/dev/null |
+      jq -r --arg merged_at $f[5] --argjson grace $grace "$defs"'
+        (.[0] // {}) as $p | ($p.status | phase($merged_at; $grace)) + " " + ($p.web_url // "")') || continue
+    [[ -n $phase ]] || continue
+    url=${phase#* } phase=${phase%% *}
+    if [[ $phase == none ]]; then
+      : > $state/done/$key # no pipeline runs on this branch, so stop following
+    else
+      items=$(jq -c --arg key $key --arg status $phase --arg url $url \
+        '.[$key] += {status: $status, pipeline_url: $url}' <<< $items)
+    fi
+  done
+  save
+}
+
+refresh() { # rebuilds the rows and reports each one's state to Rex
+  local line ready=0
+  local -a f keys
+  width=0
+  rows=(${(f)"$(jq -r "$defs"'rows[]
+    | [.key, .status, .short, .title, .summary, .age, (if .pipeline_url then .pipeline_url else .url end)]
+    | join("\u001f")' <<< $items)"})
+  for line in $rows; do
+    f=("${(@ps:\x1f:)line}")
+    keys+=($f[1])
+    (( $#f[3] > width )) && width=$#f[3]
+    [[ $pst[$f[2]] == blocked ]] && (( ready++ ))
+    report mr-$f[1] $pst[$f[2]] ${f[3][1,48]} "$f[4]: $f[5]"
+  done
+  if (( $#rows )); then
+    report '' idle '' "$ready of $#rows merged MRs ready"
+  else
+    report '' idle '' "no merged MRs to follow"
+  fi
+  (( ${keys[(Ie)$selected]} )) || selected=$keys[1]
+}
+
+draw() {
+  local line mark i
+  local -a f
+  print -n '\e[H\e[2J'
+  print -P "%BMerged MRs%b  (every ${interval}s, last $(strftime %H:%M $last))"
+  [[ -n $problem ]] && print -P "%F{red}$problem%f"
+  print
+  (( $#rows )) || print -r -- "no pipelines to follow for MRs merged by $user"
+  for (( i = 1; i <= $#rows; i++ )); do
+    f=("${(@ps:\x1f:)rows[i]}")
+    mark=' '
+    [[ $f[1] == $selected ]] && mark='>'
+    line=$(printf '%-8s  %-3s  %-*s  %s' $f[2] $f[6] $width $f[3] $f[4])
+    (( COLUMNS > 3 )) && line=${line[1,COLUMNS-3]}
+    print -r -- "$mark "$'\e['$color[$f[2]]m${line[1,8]}$'\e[0m'${line[9,-1]}
+  done
+  print
+  print -P "%F{8}j/k move  d mark done  o open pipeline  r refresh%f"
+}
+
+move() {
+  local -a keys=(${rows%%$'\x1f'*})
+  local i=$(( ${keys[(Ie)$selected]} + $1 ))
+  (( i >= 1 && i <= $#keys )) && selected=$keys[i]
+  draw
+}
+
+handle() { # acts on a key, and fails to ask for a poll right away
+  local rest
+  local -a f=("${(@ps:\x1f:)${(M)rows:#$selected$'\x1f'*}}")
+  case $1 in
+    j) move 1 ;;
+    k) move -1 ;;
+    $'\e')
+      read -t 0.05 -k 2 -s rest
+      case $rest in
+        '[A'|OA) move -1 ;;
+        '[B'|OB) move 1 ;;
+      esac ;;
+    d|$'\n'|$'\r') [[ -n $selected ]] && : > $state/done/$selected ;;
+    o) [[ -n $f[7] ]] && open $f[7] ;;
+    r) return 1 ;;
+  esac
+  return 0
+}
+
+while true; do
+  apply_done
+  if poll; then problem=; else problem="GitLab is unreachable, showing the last known state"; fi
+  apply_done
+  last=$EPOCHSECONDS
+  refresh
+  draw
+
+  # Wait in short steps, so keys and marks from `merge-watch done` apply fast
+  deadline=$(( EPOCHSECONDS + interval ))
+  while (( EPOCHSECONDS < deadline )); do
+    if [[ -t 0 ]]; then
+      read -t 2 -k 1 -s key && { handle $key || break }
+    else
+      sleep 2
+    fi
+    apply_done && { refresh; draw }
+  done
+done
