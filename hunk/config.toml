@@ -1,0 +1,19 @@
+theme = "mocha"
+
+# As in delta
+mode = "unified"
+scroll_off = 8
+
+# Show an agent's edits and comments while a review is open
+watch = true
+agent_notes = true
+
+# The built-in catppuccin-mocha draws its panes lighter than the theme's background
+[themes.mocha]
+base = "catppuccin-mocha"
+label = "Catppuccin Mocha"
+panel = "#1e1e2e"
+
+[keybindings]
+# ctrl+j adds a line
+"hunk.review.saveNote" = ["enter", "ctrl+s"]

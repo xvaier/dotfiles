@@ -36,7 +36,7 @@ git -C "$DOTFILES" config core.hooksPath .githooks
 link nvim .config/nvim
 link rex .config/rex
 link bat .config/bat
-link tuicr .config/tuicr
+link hunk .config/hunk
 
 link zsh/zshrc .zshrc
 link zsh/zprofile .zprofile
@@ -56,6 +56,10 @@ link_optional ssh/config.local .ssh/config.local
 link agents/claude/settings.json .claude/settings.json
 link agents/AGENTS.md .claude/CLAUDE.md
 link agents/claude/keybindings.json .claude/keybindings.json
+
+# Hunk's own agent guide, which matches the installed version
+mkdir -p "$HOME/.claude/skills"
+ln -sfn /opt/homebrew/opt/hunk/libexec/skills/hunk-review "$HOME/.claude/skills/hunk-review"
 
 "$DOTFILES/agents/pi/setup.sh" mac
 

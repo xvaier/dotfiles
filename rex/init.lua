@@ -98,7 +98,6 @@ rex.bind("ctrl+space>shift+;", "client.palette.toggle")
 rex.bind("ctrl+space>f", "pane.float")
 rex.bind("ctrl+space>/", "client.find.open")
 
-require("review")
 require("services")
 require("ci")
 require("merges")
