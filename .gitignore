@@ -12,4 +12,4 @@ ssh/config.local
 agents/pi/*.local.json
 privacy-patterns.local
 # Legacy location; may contain account or tool configuration.
-claude/
+/claude/
