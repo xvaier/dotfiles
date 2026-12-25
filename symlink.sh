@@ -37,6 +37,8 @@ link nvim .config/nvim
 link rex .config/rex
 link bat .config/bat
 link hunk .config/hunk
+link worktrunk/config.toml .config/worktrunk/config.toml
+link worktrunk/wt-stack .local/bin/wt-stack
 
 link zsh/zshrc .zshrc
 link zsh/zprofile .zprofile

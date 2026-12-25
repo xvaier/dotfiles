@@ -52,3 +52,6 @@ export SSH_AUTH_SOCK="$HOME/.1password/agent.sock"
 [ -f ~/.flare.zsh ] && source ~/.flare.zsh
 export PATH="$HOME/.local/bin:$PATH"
 export PATH="$PATH:$HOME/.cargo/bin"
+
+# Lets wt change the shell's directory
+(( ${+commands[wt]} )) && eval "$(wt config shell init zsh)"

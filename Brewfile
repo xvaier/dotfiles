@@ -55,6 +55,8 @@ brew "gh"
 brew "glab"
 # Simple terminal UI for git commands
 brew "lazygit"
+# Git worktree management for parallel agents
+brew "worktrunk"
 # Diff viewer for reviewing with agents
 brew "hunk"
 

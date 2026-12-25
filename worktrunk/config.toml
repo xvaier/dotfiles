@@ -1,0 +1,18 @@
+# Same layout as the worktrees I already have
+worktree-path = "{{ repo_path }}/.worktrees/{{ branch }}"
+
+[switch.picker]
+pager = "delta --paging=never --width=$COLUMNS"
+
+# Stack is filled in by wt stack
+[list]
+columns = ["branch", "Stack", "status", "working-diff", "ahead-behind", "branch-diff", "upstream", "commit", "age", "message"]
+
+[list.custom-columns.Stack]
+template = "{{ git.branch.stack }}"
+width = 12
+priority = 2
+
+[aliases]
+# Review a branch from the picker, or wt review mr:123
+review = "wt switch --no-cd {{ args }} --execute wt -- stack review"

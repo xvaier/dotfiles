@@ -1,0 +1,437 @@
+#!/usr/bin/python3
+"""wt stack - Show and restack stacked branches
+
+Usage: wt stack [--format <FORMAT>]
+       wt stack review [--changes] [BRANCH]
+       wt stack restack [--dry-run] [BRANCH]
+       wt stack push [--dry-run] [BRANCH]
+       wt stack check [BRANCH]
+
+Commands:
+  review   Review a branch in hunk, from the branch it is stacked on
+  restack  Rebase a stack onto its base, bottom first; never pushes
+  push     Force-push, with lease, the branches of a stack that have commits to push
+  check    Compare a stack's commits with those before its last restack
+
+Arguments:
+  [BRANCH]
+          Branch, mr:{N} or pr:{N}. Defaults to the current branch
+
+Options:
+      --changes          Review only what the last restack changed in the code
+      --dry-run          Show what would move or be pushed
+      --format <FORMAT>  table or json
+  -h, --help             Print help
+
+A stack is read from your open MRs or PRs: each branch sits on the one its MR targets.
+Showing the stacks also fills the Stack column of wt list and the wt switch picker.
+
+Status compares a branch with the one it is stacked on, in wt list's symbols, then with its
+remote: ↕ it needs a restack, ⇡ it has commits to push.
+"""
+
+import argparse
+import json
+import os
+import shlex
+import shutil
+import subprocess
+import sys
+import tempfile
+from concurrent.futures import ThreadPoolExecutor
+
+SAVED = "refs/wt-stack/"  # each branch and its base, as they were before its last restack
+STYLES = {"bold": 1, "dim": 2, "red": 31, "green": 32, "yellow": 33, "cyan": 36}
+
+
+class Failure(Exception):
+    """Something the user can act on, with an optional hint."""
+
+    def __init__(self, message, hint=None):
+        super().__init__(message)
+        self.hint = hint
+
+
+def paint(style, text):
+    return f"\033[{STYLES[style]}m{text}\033[0m" if text else ""
+
+
+def say(symbol, message):
+    """A line in Worktrunk's style."""
+    style = {"✓": "green", "✗": "red", "▲": "yellow", "↳": "dim", "○": "dim"}[symbol]
+    print(paint("dim", f"{symbol} {message}") if style == "dim" else f"{paint(style, symbol)} {message}")
+
+
+def try_run(*command, cwd=None):
+    try:
+        return subprocess.run(command, cwd=cwd, text=True, capture_output=True)
+    except FileNotFoundError:
+        raise Failure(f"{command[0]} is not installed")
+
+
+def run(*command, cwd=None):
+    result = try_run(*command, cwd=cwd)
+    if result.returncode:
+        raise Failure((result.stderr.strip() or f"{command[0]} failed").splitlines()[0])
+    return result.stdout.strip()
+
+
+def commit(ref):
+    result = try_run("git", "rev-parse", "--verify", "--quiet", ref + "^{commit}")
+    return result.stdout.strip() or None
+
+
+def is_ancestor(older, newer):
+    return try_run("git", "merge-base", "--is-ancestor", older, newer).returncode == 0
+
+
+# --- reading stacks -----------------------------------------------------------------------
+
+
+def fetch_requests():
+    url = run("git", "remote", "get-url", "origin")
+    if "github" in url:
+        fields = "number,title,headRefName,baseRefName,isDraft,url"
+        out = run("gh", "pr", "list", "--author", "@me", "--limit", "100", "--json", fields)
+        return [
+            dict(number=r["number"], sign="#", title=r["title"], branch=r["headRefName"],
+                 target=r["baseRefName"], draft=r["isDraft"], url=r["url"])
+            for r in json.loads(out or "[]")
+        ]
+    out = run("glab", "mr", "list", "--author", "@me", "--per-page", "100", "-F", "json")
+    return [
+        dict(number=r["iid"], sign="!", title=r["title"].replace("Draft: ", "", 1), branch=r["source_branch"],
+             target=r["target_branch"], draft=r["draft"], url=r["web_url"])
+        for r in json.loads(out or "[]")
+    ]
+
+
+def group(requests):
+    """Stacks as lists, each MR after the one it targets. `depth` counts forks."""
+    requests = sorted(requests, key=lambda r: r["number"])
+    branches = {r["branch"] for r in requests}
+    children = {}
+    for r in requests:
+        children.setdefault(r["target"], []).append(r)
+    stacks = []
+
+    def add(stack, r, depth):
+        stack.append(dict(r, depth=depth))
+        above = children.get(r["branch"], [])
+        for child in above:
+            add(stack, child, depth + (len(above) > 1))
+
+    for r in requests:
+        if r["target"] not in branches:
+            stacks.append([])
+            add(stacks[-1], r, 0)
+    return stacks
+
+
+def worktrees():
+    items = json.loads(run("wt", "list", "--minimal", "--format=json"))["items"]
+    return {i["branch"]: i["worktree"] for i in items if i.get("branch") and i.get("worktree")}
+
+
+def fork(head, target, *more):
+    """The commit where `head` left `target`. Any copy of the target can be out of date, and an
+    amended target only has its old commits in the reflog, so take the closest candidate."""
+    bases = {ref for ref in more if ref and is_ancestor(ref, head)}
+    for ref in (target, "origin/" + target):
+        if commit(ref):
+            bases.add(try_run("git", "merge-base", ref, head).stdout.strip())
+            bases.add(try_run("git", "merge-base", "--fork-point", ref, head).stdout.strip())
+    bases.discard("")
+    if not bases:
+        raise Failure(f"no common history with {target}")
+    return min(bases, key=lambda base: int(run("git", "rev-list", "--count", f"{base}..{head}")))
+
+
+def distance(ref, head):
+    behind, ahead = run("git", "rev-list", "--left-right", "--count", f"{ref}...{head}").split()
+    return int(ahead), int(behind)
+
+
+def describe(r, trees, branches):
+    """Adds what git knows about an MR."""
+    local, remote = commit("refs/heads/" + r["branch"]), commit("refs/remotes/origin/" + r["branch"])
+    tree = trees.get(r["branch"])
+    r["head"] = local or remote
+    r["worktree"] = tree and tree["path"]
+    r["current"] = bool(tree and tree["current"])
+    r["remote"] = distance(remote, local) if local and remote else None
+    r["changes"] = run("git", "status", "--porcelain", cwd=tree["path"]).splitlines() if tree else []
+    parent = commit(r["target"]) if r["target"] in branches else None
+    r["parent"] = distance(parent or "origin/" + r["target"], r["head"]) if r["head"] else None
+    # Being behind the default branch is normal; being behind the branch below is not
+    r["restack"] = bool(r["head"] and parent and r["parent"][1])
+    try:
+        r["base"] = fork(r["head"], r["target"]) if r["head"] else None
+    except Failure:
+        r["base"] = None
+
+
+def label(stacks):
+    """Stores each branch's place in its stack in git config, for Worktrunk's Stack column."""
+    wanted = {}
+    for stack in stacks:
+        for i, r in enumerate(stack):
+            if len(stack) > 1 and commit("refs/heads/" + r["branch"]):
+                wanted[r["branch"]] = f"{stack[0]['sign']}{stack[0]['number']} {i + 1}/{len(stack)}"
+    stored = {}
+    for entry in try_run("git", "config", "--local", "--get-regexp", r"^branch\..*\.stack$").stdout.splitlines():
+        key, _, value = entry.partition(" ")
+        stored[key[len("branch."):-len(".stack")]] = value
+    for branch in stored.keys() | wanted.keys():
+        key = f"branch.{branch}.stack"
+        if branch not in wanted:
+            try_run("git", "config", "--local", "--unset", key)
+        elif stored.get(branch) != wanted[branch]:
+            try_run("git", "config", "--local", key, wanted[branch])
+
+
+def load():
+    stacks = group(fetch_requests())
+    trees = worktrees()
+    rows = [r for stack in stacks for r in stack]
+    branches = {r["branch"] for r in rows}
+    with ThreadPoolExecutor(8) as pool:
+        list(pool.map(lambda r: describe(r, trees, branches), rows))
+    label(stacks)
+    return stacks
+
+
+def find(stacks, name=None):
+    """The stack and MR for a branch, mr:N or pr:N, or for the current branch."""
+    if not name or name == "@":
+        name = run("git", "branch", "--show-current")
+    number = name.split(":")[-1].lstrip("!#")
+    for stack in stacks:
+        for r in stack:
+            if r["branch"] == name or str(r["number"]) == number:
+                return stack, r
+    raise Failure(f"No open MR of yours for {paint('bold', name or 'a detached HEAD')}", "To see your stacks, run wt stack")
+
+
+def status(r):
+    """Working tree, parent and remote, in the symbols of wt list."""
+    codes = [c[:2] for c in r["changes"]]
+    tree = ("+" if any(c[0] not in " ?" for c in codes) else "") + ("!" if any(c[1] not in " ?" for c in codes) else "")
+    tree += "?" if "??" in codes else ""
+    parent = paint("yellow", "↕") if r["restack"] else paint("dim", "↑" if r["head"] else " ")
+    ahead, behind = r["remote"] or (0, 0)
+    remote = " " if r["remote"] is None else "⇅" if ahead and behind else "⇡" if ahead else "⇣" if behind else "|"
+    return paint("cyan", tree.rjust(3)) + parent + paint("dim", remote)
+
+
+def shorten(text, width):
+    return text if len(text) <= width else text[: max(0, width - 1)] + "…"
+
+
+def short(count):
+    """Counts as wt list shortens them: C for hundreds, K for thousands."""
+    if count < 100:
+        return str(count)
+    return f"{count // 100}C" if count < 1000 else f"{count // 1000}K" if count < 10000 else "∞"
+
+
+def table(stacks):
+    rows = [r for stack in stacks for r in stack]
+    if not rows:
+        say("○", "You have no open MRs here")
+        return
+    room = shutil.get_terminal_size((160, 40)).columns if sys.stdout.isatty() else 200
+    names = {id(r): "  " * r["depth"] + r["branch"] for r in rows}
+    wide = min(max(map(len, names.values())), max(24, room // 3))
+    kind = "MR" if rows[0]["sign"] == "!" else "PR"
+    print(paint("bold", f"    {'Branch'.ljust(wide)}  Status  {'↑'.rjust(3)} {'↓'.rjust(3)}  {kind.ljust(6)}  Title"))
+    for stack in stacks:
+        for r in stack:
+            gutter = "@" if r["current"] else "+" if r["worktree"] else paint("dim", "/")
+            rail = " " if len(stack) == 1 else "┌" if r is stack[0] else "└" if r is stack[-1] else "│"
+            ahead, behind = r["parent"] or (0, 0)
+            up = paint("green", ("↑" + short(ahead)).rjust(3)) if ahead else "   "
+            down = paint("yellow" if r["restack"] else "dim", ("↓" + short(behind)).rjust(3)) if behind else "   "
+            number = f"{r['sign']}{r['number']}".ljust(6)
+            title = shorten(r["title"], room - wide - 32)
+            print(
+                f"{gutter} {paint('dim', rail)} {shorten(names[id(r)], wide).ljust(wide)}  {status(r)}   {up} {down}  "
+                f"{paint('dim', number) if r['draft'] else number}  {paint('dim', title)}"
+            )
+    behind = sum(r["restack"] for r in rows)
+    print()
+    many = "stack" if len(stacks) == 1 else "stacks"
+    say("○", f"Showing {len(stacks)} {many}, {len(rows)} branches" + (f", {behind} to restack" if behind else ""))
+
+
+# --- commands -----------------------------------------------------------------------------
+
+
+def review(r, changes=False):
+    if not r["head"]:
+        raise Failure(f"{paint('bold', r['branch'])} is not fetched", f"To fetch it, run wt switch {r['branch']}")
+    if changes:
+        revisions = [f"{replayed(r)}..{r['head']}"]
+    elif r["worktree"]:
+        revisions = [r["base"]]  # against the working tree, so uncommitted changes too
+    else:
+        revisions = [f"{r['base']}..{r['head']}"]
+    where = r["worktree"] or run("git", "rev-parse", "--show-toplevel")
+    subprocess.run(["hunk", "diff", *revisions], cwd=where)
+
+
+def saved(branch):
+    return commit(SAVED + "heads/" + branch), commit(SAVED + "bases/" + branch)
+
+
+def replayed(r):
+    """A commit holding the branch as it was before its restack, moved onto its new base and
+    nothing else. Comparing with it leaves only what the restack changed."""
+    head, base = saved(r["branch"])
+    if not head:
+        raise Failure(f"{paint('bold', r['branch'])} was never restacked")
+    result = try_run("git", "merge-tree", "--write-tree", f"--merge-base={base}", r["base"], head)
+    if result.returncode > 1:
+        raise Failure(result.stderr.strip())
+    tree = result.stdout.splitlines()[0]
+    return run("git", "-c", "commit.gpgsign=false", "commit-tree", tree, "-p", r["base"], "-m", "before the restack")
+
+
+def check(stack):
+    """Prints, for each branch, whether its commits are the same as before its restack."""
+    found = 0
+    for r in stack:
+        head, base = saved(r["branch"])
+        if not head or not r["head"]:
+            continue
+        out = run("git", "range-diff", "--no-color", "--no-patch", f"{base}..{head}", f"{r['base']}..{r['head']}")
+        edits = []
+        for entry in out.splitlines():
+            fields = entry.split()
+            mark = next((f for f in fields if f in ("=", "!", "<", ">")), "=")
+            if mark != "=":
+                subject = " ".join(fields[fields.index(mark) + 3:])
+                word = {"!": "changed", "<": "dropped", ">": "added"}[mark]
+                edits.append(f"    {paint('yellow', word)} {subject}")
+        found += bool(edits)
+        say("▲" if edits else "✓", f"{paint('bold', r['branch'])} " + ("has different commits" if edits else "has the same commits"))
+        print("\n".join(edits), end="\n" if edits else "")
+    if found:
+        say("↳", "To see only the differences, run wt stack review --changes <branch>")
+
+
+def restack(stack, dry_run):
+    branches = {r["branch"] for r in stack}
+    target = stack[0]["target"]
+    if not dry_run:
+        run("git", "fetch", "--quiet", "origin", target)
+    before = {r["branch"]: r["head"] for r in stack}  # where each parent was when its child left it
+    moved = []
+    for r in stack:
+        branch = r["branch"]
+        if not commit("refs/heads/" + branch):
+            raise Failure(f"{paint('bold', branch)} is not local", f"To fetch it, run wt switch {branch}")
+        onto = r["target"] if r["target"] in branches else "origin/" + target
+        name = paint("bold", branch)
+        parent_moves = r["target"] in moved
+        if is_ancestor(onto, branch) and not parent_moves:
+            say("○", f"{branch} is up to date")
+            continue
+        base = fork(branch, r["target"], before.get(r["target"]))
+        count = run("git", "rev-list", "--count", f"{base}..{branch}")
+        moved.append(branch)
+        if dry_run:
+            say("○", f"Would move {count} commit{'' if count == '1' else 's'} of {branch} onto {onto}")
+            continue
+        rebase(r, base, onto)
+        say("✓", f"Moved {count} commit{'' if count == '1' else 's'} of {name} onto {paint('bold', onto)}")
+    if dry_run or not moved:
+        return
+    print()
+    for r in stack:
+        r["head"] = commit("refs/heads/" + r["branch"])
+        r["base"] = fork(r["head"], r["target"])
+    check(stack)
+    say("↳", "To publish, run wt stack push")
+
+
+def push(stack, dry_run):
+    ahead = [r["branch"] for r in stack if r["remote"] and r["remote"][0]]
+    if not ahead:
+        say("○", "Nothing to push")
+        return
+    if not dry_run:
+        result = try_run("git", "push", "--quiet", "--force-with-lease", "origin", *ahead)
+        if result.returncode:
+            raise Failure(result.stderr.strip().splitlines()[-1], "To update what git knows of origin, run git fetch")
+    for branch in ahead:
+        say("○" if dry_run else "✓", f"Would push {branch}" if dry_run else f"Pushed {paint('bold', branch)}")
+
+
+def rebase(r, base, onto):
+    branch, tree = r["branch"], r["worktree"]
+    if tree and run("git", "status", "--porcelain", "--untracked-files=no", cwd=tree):
+        raise Failure(f"{paint('bold', branch)} has uncommitted changes", f"To see them, run git -C {shlex.quote(tree)} status")
+    run("git", "update-ref", SAVED + "heads/" + branch, branch)
+    run("git", "update-ref", SAVED + "bases/" + branch, base)
+    if tree:
+        if try_run("git", "rebase", "--onto", onto, base, cwd=tree).returncode:
+            raise Failure(
+                f"{paint('bold', branch)} conflicts with {paint('bold', onto)}",
+                f"Resolve it in {tree}, run git rebase --continue (or --abort), then wt stack restack again",
+            )
+        return
+    with tempfile.TemporaryDirectory() as parent:
+        temporary = os.path.join(parent, "tree")
+        run("git", "worktree", "add", "--quiet", temporary, branch)
+        try:
+            if try_run("git", "rebase", "--onto", onto, base, cwd=temporary).returncode:
+                try_run("git", "rebase", "--abort", cwd=temporary)
+                raise Failure(
+                    f"{paint('bold', branch)} conflicts with {paint('bold', onto)}",
+                    f"To resolve it, run wt switch {branch}, then wt stack restack",
+                )
+        finally:
+            run("git", "worktree", "remove", "--force", temporary)
+
+
+def main():
+    if {"-h", "--help"} & set(sys.argv[1:]):
+        print(__doc__.strip())
+        return
+    parser = argparse.ArgumentParser(prog="wt stack", usage=__doc__.split("\n\n")[1].strip(), add_help=False)
+    parser.add_argument("--format", choices=["table", "json"], default="table")
+    commands = parser.add_subparsers(dest="command")
+    for command, flag in (("review", "--changes"), ("restack", "--dry-run"), ("push", "--dry-run"), ("check", None)):
+        sub = commands.add_parser(command, add_help=False, usage=parser.usage)
+        sub.add_argument("branch", nargs="?")
+        if flag:
+            sub.add_argument(flag, action="store_true")
+    options = parser.parse_args()
+
+    stacks = load()
+    if options.command == "review":
+        review(find(stacks, options.branch)[1], options.changes)
+    elif options.command == "restack":
+        restack(find(stacks, options.branch)[0], options.dry_run)
+    elif options.command == "push":
+        push(find(stacks, options.branch)[0], options.dry_run)
+    elif options.command == "check":
+        check(find(stacks, options.branch)[0])
+    elif options.format == "json":
+        print(json.dumps(stacks, indent=2))
+    else:
+        table(stacks)
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except Failure as failure:
+        sys.stdout.flush()
+        print(f"{paint('red', '✗')} {failure}", file=sys.stderr)
+        if failure.hint:
+            print(paint("dim", f"↳ {failure.hint}"), file=sys.stderr)
+        sys.exit(1)
+    except KeyboardInterrupt:
+        sys.exit(130)
