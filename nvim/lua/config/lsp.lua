@@ -1,12 +1,16 @@
 vim.diagnostic.config({
   virtual_text = false,
-  virtual_lines = { current_line = true },
+  virtual_lines = false,
   signs = true,
   underline = true,
   update_in_insert = false,
 })
 
 vim.keymap.set("n", "<leader>q", vim.diagnostic.setqflist, { desc = "Diagnostics to quickfix" })
+vim.keymap.set("n", "<leader>lv", function()
+  local enabled = vim.diagnostic.config().virtual_lines
+  vim.diagnostic.config({ virtual_lines = not enabled and { current_line = true } or false })
+end, { desc = "Toggle current-line diagnostic virtual lines" })
 
 vim.api.nvim_create_autocmd("LspAttach", {
   desc = "LSP actions",
