@@ -2,6 +2,10 @@
 
 Keep this public dotfiles repository free of private machine configuration. Track reusable configuration, extensions, tests and fictional examples—not account settings, private SSH hosts, operational targets or credentials.
 
+## Git workflow
+
+This is a solo repository. With my explicit approval, commit directly on the default branch and push it without creating a worktree, feature branch, or pull request. Approval to commit is not approval to push. Never force-push unless I explicitly ask.
+
 ## Private files and backups
 
 `.gitignore` excludes `ssh/config.local`, `agents/pi/*.local.json`, `privacy-patterns.local`, legacy `claude/` settings and the other files in `1password-files`. That manifest is public: use neutral titles and paths.

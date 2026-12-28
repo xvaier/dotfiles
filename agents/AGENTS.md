@@ -25,9 +25,9 @@
 
 # Git and merge requests
 - Do not commit or push without explicit approval.
-- One worktree and branch per change, cut from the default branch. Never push to the default branch.
+- By default, use one worktree and branch per change, cut from the default branch, and never push to the default branch. A personal repository where I'm the sole contributor may explicitly override these defaults in its root `AGENTS.md`.
 - Create worktrees with `wt switch --create <branch>`, never in /tmp or a sibling directory. Remove a worktree with `wt remove` once its MR is merged.
-- Open MRs as drafts: no template, no reviewers or assignees, no description unless I give you one. Title them `scope: description`, in lowercase.
+- Open MRs only when I ask. Open them as drafts: no template, reviewers, assignees, or description unless I give you one. Title them `scope: description`, in lowercase.
 - Keep MRs reviewable. Split a large change into 2–3 that can merge independently rather than a long stack.
 - Rebase a stack with `wt stack restack`, then report what `wt stack check` shows. Don't rebase stack branches by hand.
 - After pushing, watch the pipeline and fix failures before reporting the work done.
