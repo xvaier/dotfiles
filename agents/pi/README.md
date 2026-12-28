@@ -31,7 +31,6 @@ Review changes before pulling: linked extension code runs with your account's pe
 | `minimal-transcript.ts` | One-line tool calls with a short output preview; `ctrl+o` expands. |
 | `prompt-editor.ts` | Replaces the editor border with a `❯` prompt. |
 | `quit.ts` | A bare `quit` or `exit` message exits, like `/quit`. |
-| `quote-final-response.ts` | Renders final assistant answers as a quote block. |
 | `session-title.ts` | Names a new session `repo: first prompt`. Rename with `/name`. |
 | `slash-command-guard.ts` | Blocks mistyped `/commands` instead of sending them as a message. |
 | `statusline.ts` | Two-line footer: model, thinking, context, cost, git branch, cwd and token counts. |
