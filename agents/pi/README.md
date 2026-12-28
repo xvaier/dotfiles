@@ -27,7 +27,7 @@ Review changes before pulling: linked extension code runs with your account's pe
 | `ask-user.ts` | `ask_user` tool: single or multi-select menu with an "Other" text option. |
 | `bash-guard.ts` | Asks before `rm -rf`, `sudo`, `chmod 777`, `dd of=/dev/…` and similar bash commands. |
 | `mac/extensions/diagram.ts` (Mac only) | `/diagram [scope]` and `create_diagram`: local Excalidraw drafts in tmp. |
-| `goal.ts` | `/goal <objective>`: bounded automatic continuation based on a separate model review. |
+| `goal.ts` | `/goal <objective>` starts immediately; `/plan <task>` drafts first. Both use the same review loop. Plans delegate by default in Rex. |
 | `minimal-transcript.ts` | One-line tool calls with a short output preview; `ctrl+o` expands. |
 | `prompt-editor.ts` | Replaces the editor border with a `❯` prompt. |
 | `quit.ts` | A bare `quit` or `exit` message exits, like `/quit`. |
@@ -48,6 +48,25 @@ Each draft contains `diagram.mmd`, editable `diagram.excalidraw`, `diagram.png` 
 
 When satisfied, ask: “Move that draft to `docs/diagrams/auth`.” Pi uses its existing file tools to move the selected draft only after you choose a destination, without overwriting existing files. This is agent guidance, not a filesystem access restriction; the extension itself only writes to tmp.
 
+## Plans
+
+Start Pi in the project root. `/plan Add CSV export and document the CLI` lets Pi inspect files and write only `.plan/plan.md`. Review or edit that file before `/plan run`. The command itself approves execution. Use it again from the same directory after an interruption or in a fresh session. Keep one coordinator per checkout. Plans are ordinary project files, not automatically ignored by Git.
+
+`/plan run` starts goal mode. The reviewer reads the current file whenever Pi would otherwise stop. Keep it under 12,000 characters. Use `# Objective` followed by ordered gates like:
+
+```md
+## Gate 1: CSV quoting
+- [x] Handle commas and embedded quotes
+Exit: CSV round-trip tests pass
+Evidence: `npm test -- csv` passed all 12 cases
+```
+
+A gate needs checked items, a nonempty `Evidence:` line and reviewer confirmation. Each advance in consecutively verified gates refreshes the five-continuation budget once. The reviewer judges evidence; it doesn't run tests. Changing the objective heading or gate headings requires fresh approval with `/plan run`.
+
+In Rex, drafting starts with a read-only scout. `/plan run` hands investigation and implementation to fresh workers, one gate or testable step at a time. Dependent steps run in order: the coordinator checks the result, records evidence and passes only the relevant findings into the next assignment. The coordinator's `edit` and `write` tools can only change `.plan/plan.md` during delegated execution. Use `/plan run local` if you want the coordinator to implement directly. Outside Rex, `/plan run` works locally by default.
+
+`delegate` returns a short report, not worker transcripts or tool logs. It supports up to two concurrent workers for independent tasks and remains optional for standalone `/goal`. Workers need `pi` on the Rex login shell's PATH and use the coordinator's model. Read-only workers have no shell. Editing workers share the checkout and follow file assignments by instruction, not sandboxing. After an interruption, check Rex and the diff before resuming.
+
 ## Goal mode
 
 Requires Pi 1.8.0's `agent_before_settle` hook. Start with `/goal <objective and acceptance criteria>`, for example:
@@ -58,7 +77,7 @@ Requires Pi 1.8.0's `agent_before_settle` hook. Start with `/goal <objective and
 
 When Pi would otherwise go idle, a separate, tool-free call to the **active model** reviews the goal and bounded text excerpts from recent work. The reviewer can recommend another turn, mark the goal done, or pause for a blocker. This is a judgment call, not proof that tests passed. Give the worker concrete checks when you have them. Review calls use the configured provider and count toward model usage.
 
-- `/goal status` shows the active or paused goal.
+- `/goal status` shows the active or paused objective and, for plans, the recorded gate count and current gate.
 - `/goal resume` restarts a paused goal with a fresh budget of five automatic continuations. The budget limits restarts, not individual tool calls. A failed review pauses rather than retrying.
 - `/goal stop` disables automatic continuation; press `Esc` to interrupt the current work. `Esc` also pauses an active goal so it won't restart on its own.
 
