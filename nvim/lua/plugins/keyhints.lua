@@ -7,6 +7,7 @@ wk.add({
   { "<leader>g", group = "goto" },
   { "<leader>gc", group = "changes" },
   { "<leader>l", group = "lsp" },
+  { "<leader>o", group = "org" },
   { "<leader>s", group = "search" },
   { "<leader>t", group = "tabs" },
   { "<leader>tm", group = "move" },

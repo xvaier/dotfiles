@@ -29,6 +29,7 @@ vim.pack.add({
   gh("stevearc/conform.nvim"),
   gh("lewis6991/gitsigns.nvim"),
   gh("nvim-lua/plenary.nvim"),
+  gh("nvim-orgmode/orgmode"),
   gh("folke/todo-comments.nvim"),
   gh("folke/flash.nvim"),
   gh("ibhagwan/fzf-lua"),
@@ -48,6 +49,7 @@ require("plugins.conflict")
 require("plugins.todo-comments")
 require("plugins.flash")
 require("plugins.fuzzfind")
+require("plugins.orgmode")
 require("plugins.surround")
 require("plugins.textobjects")
 require("plugins.keyhints")

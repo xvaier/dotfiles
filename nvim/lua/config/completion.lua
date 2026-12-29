@@ -108,15 +108,16 @@ vim.api.nvim_create_autocmd("LspAttach", {
     if not client or not client:supports_method("textDocument/completion") then
       return
     end
+    local auto = not vim.b[args.buf].manual_lsp_completion
     local triggers = vim.tbl_get(client.server_capabilities, "completionProvider", "triggerCharacters") or {}
-    if vim.list_contains(triggers, ".") then
+    if auto and vim.list_contains(triggers, ".") then
       dot_clients[client.id] = true
       client.server_capabilities.completionProvider.triggerCharacters = vim.tbl_filter(function(char)
         return char ~= "."
       end, triggers)
     end
     vim.lsp.completion.enable(true, client.id, args.buf, {
-      autotrigger = true,
+      autotrigger = auto,
       convert = convert,
       cmp = compare,
     })
@@ -166,12 +167,12 @@ local min_trigger_chars = 3
 vim.api.nvim_create_autocmd("InsertCharPre", {
   group = "completion",
   callback = function()
-    if vim.fn.pumvisible() ~= 0 then
+    if vim.b.manual_lsp_completion or vim.fn.pumvisible() ~= 0 then
       return
     end
     local char = vim.v.char
-    local clients = vim.lsp.get_clients({ bufnr = 0, method = "textDocument/completion" })
     local before = line_before_cursor() .. char
+    local clients = vim.lsp.get_clients({ bufnr = 0, method = "textDocument/completion" })
     if char == "." then
       if vim.iter(clients):any(function(c)
         return dot_clients[c.id]
