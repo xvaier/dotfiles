@@ -83,7 +83,7 @@ class HookTests(GitRepoTestCase):
     def limited_env(self):
         binary_dir = self.root / "bin"
         binary_dir.mkdir()
-        for name in ("git", "python3"):
+        for name in ("awk", "git", "python3"):
             (binary_dir / name).symlink_to(shutil.which(name))
         return {**os.environ, "PATH": str(binary_dir)}
 
@@ -119,9 +119,9 @@ class HookTests(GitRepoTestCase):
         self.put("config", self.secret + "\n")
         self.git("add", "config")
         self.put("config", "sanitized\n")
-        # Explicit --validation=false must take precedence over environment defaults.
-        result = self.hook({**os.environ, "BETTERLEAKS_VALIDATION": "true"})
-        self.assertNotEqual(result.returncode, 0)
+        # Explicit flags must take precedence over environment defaults.
+        result = self.hook({**os.environ, "BETTERLEAKS_VALIDATE": "true"})
+        self.assertEqual(result.returncode, 1)
         self.assertNotIn(self.secret, result.stdout + result.stderr)
         self.assertNotIn("validation enabled", (result.stdout + result.stderr).lower())
 
@@ -143,8 +143,8 @@ class HookTests(GitRepoTestCase):
         self.git("add", "config")
         self.assertEqual(self.hook().returncode, 0)
         result = subprocess.run(
-            [BETTERLEAKS, "git", str(self.root), "--log-opts=--all --full-history --diff-merges=first-parent",
-             "--validation=false", "--redact=100", "--no-banner", "--no-color"],
+            [BETTERLEAKS, "git", str(self.root), "--validate=false", "--analyze=false",
+             "--redact=100", "--no-banner", "--no-color"],
             capture_output=True, text=True, timeout=30,
         )
         self.assertEqual(result.returncode, 1)

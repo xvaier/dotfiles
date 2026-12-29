@@ -23,17 +23,17 @@ After publication checks pass, the pre-commit hook updates existing Documents fo
 
 ## Publication checks
 
-Install Betterleaks with `brew install betterleaks` and ensure Python 3 is available. Enable hooks with `git config core.hooksPath .githooks` (also done by `symlink.sh`). The hook targets Betterleaks 1.x, tested with 1.10.0; CI pins 1.10.0 by container digest.
+Install Betterleaks with `brew install betterleaks` and ensure Python 3 is available. Enable hooks with `git config core.hooksPath .githooks` (also done by `symlink.sh`). The hook targets Betterleaks 2.x, tested with 2.0.3; CI still pins 1.10.0 by container digest.
 
-- **Local:** The Python guard checks the entire index for private files, machine-specific home paths and case-insensitive literal matches from ignored `privacy-patterns.local`. Restore this required file from 1Password before committing on another machine. Use one value per line; `#` lines are comments. Matches are never printed. The guard runs before Betterleaks, which scans staged additions (`git --pre-commit --staged`), not unstaged changes. Missing scanners, secrets and scanner errors block commits.
+- **Local:** The Python guard checks the entire index for private files, machine-specific home paths and case-insensitive literal matches from ignored `privacy-patterns.local`. Restore this required file from 1Password before committing on another machine. Use one value per line; `#` lines are comments. Matches are never printed. The guard runs before Betterleaks, which scans added lines from the staged diff via `betterleaks stdin`, not deleted lines or unstaged changes. Missing scanners, secrets and scanner errors block commits.
 - **CI:** Checks tracked private paths and scans all refs, including merge patches, with a read-only checkout. It cannot inspect the ignored local pattern list.
 - **Both:** Betterleaks output is fully redacted and live credential validation is disabled.
 
 Before first publication, scan the worktree and reachable history:
 
 ```sh
-betterleaks dir . --validation=false --redact=100
-betterleaks git . --log-opts='--all --full-history --diff-merges=first-parent' --validation=false --redact=100
+betterleaks fs . --validate=false --analyze=false --redact=100
+betterleaks git . --validate=false --analyze=false --redact=100
 ```
 
 Hooks can be bypassed. Require the Publication checks workflow through branch protection, but remember public CI detects leaks only after upload.

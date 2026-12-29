@@ -8,9 +8,11 @@ if ! command -v betterleaks >/dev/null; then
   echo "Publication guard: install betterleaks (brew install betterleaks) before committing." >&2
   exit 1
 fi
-# Scan the index, not unstaged work; never validate credentials against live APIs.
-betterleaks git "$root" --pre-commit --staged \
-  --validation=false --redact=100 --no-banner --no-color
+# Betterleaks 2 scans staged additions via stdin. Keep unrelated hunks separate.
+git -C "$root" diff --cached --no-ext-diff --no-textconv --no-color \
+  --no-renames --text --unified=0 --output-indicator-new=+ -- |
+  awk '/^diff --git / { hunk = 0 } /^@@ / { hunk = 1; print ""; next } hunk && /^\+/ { print substr($0, 2) }' |
+  betterleaks stdin --validate=false --analyze=false --redact=100 --no-banner --no-color
 
 cache="$(git rev-parse --git-dir)/1password-sync"
 mkdir -p "$cache"
