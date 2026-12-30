@@ -1,4 +1,5 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { decision } from "./ui/decision.ts";
 
 const dangerousBash = [
   /\brm\s+(-[A-Za-z]*r[A-Za-z]*f?|-[A-Za-z]*f[A-Za-z]*r|--recursive)\b/,
@@ -20,7 +21,10 @@ export default function (pi: ExtensionAPI) {
       return { block: true, reason: "Potentially destructive bash command blocked without an interactive UI." };
     }
 
-    const allowed = await ctx.ui.confirm("Run potentially destructive shell command?", command);
+    const allowed = await decision(ctx, {
+      title: "Shell permission", summary: command.split("\n"), warning: "This command may cause irreversible changes.",
+      confirm: "Allow once", cancel: "Deny",
+    }, ctx.signal);
     if (!allowed) return { block: true, reason: "Blocked by user." };
 
     return undefined;

@@ -1,3 +1,6 @@
+import { existsSync } from "node:fs";
+import { decision } from "./ui/decision.ts";
+import { registerImplan } from "./goal/implan.ts";
 import { isDeepStrictEqual } from "node:util";
 import { join, resolve } from "node:path";
 import { checkPlan, DELEGATION, DRAFT, DRAFT_DELEGATION, PLAN, readPlan, registerDelegate, RUN, RUN_DELEGATION } from "./goal/plan.ts";
@@ -56,6 +59,7 @@ export default function (pi: ExtensionAPI) {
   let drafting = false;
   let goal: Goal | undefined;
   let review: AbortController | undefined;
+  const project = registerImplan(pi);
   registerDelegate(pi, session, () => {
     if (drafting) return "draft";
     if (goal && !goal.paused && (goal.plan?.workers ?? true)) return "run";
@@ -123,13 +127,19 @@ export default function (pi: ExtensionAPI) {
   }
 
   pi.registerCommand("plan", {
-    description: "Draft /plan <task> or approve and resume /plan run [local]",
+    description: "Implan: /plan init <task> | /plan | run [here] | pause | recover | off. Legacy: /plan <task> or run [local]",
     async handler(args, ctx) {
       const task = args.trim();
-      if (!task) return ctx.ui.notify("Use /plan <task> to draft or /plan run [local] to approve and resume.", "info");
+      if (project.enabled() || !task || task === "run here" || /^init(?: |$)/.test(task) || existsSync(join(ctx.cwd, ".implan"))) {
+        if (goal || drafting) return ctx.ui.notify("Finish drafting or /goal stop before Implan.", "warning");
+        return project.command(task, ctx);
+      }
       if (!ctx.isIdle() || drafting || (goal && !goal.paused)) return ctx.ui.notify("Wait until Pi is idle.", "warning");
       if (task === "run" || task === "run local") return runPlan(ctx, undefined, task === "run" && !!session);
-      if (checkPlan(ctx.cwd) && !await ctx.ui.confirm(`Replace ${PLAN}?`, "This will replace the current plan and progress.")) return;
+      if (checkPlan(ctx.cwd) && !await decision(ctx, {
+        title: "Replace existing plan?", summary: [PLAN], warning: "The current plan and its progress will be overwritten.",
+        confirm: "Replace plan", cancel: "Keep existing",
+      })) return;
       if (goal) clear(ctx);
       drafting = true;
       delegation(true);
@@ -138,6 +148,7 @@ export default function (pi: ExtensionAPI) {
   });
 
   pi.on("tool_call", (event, ctx) => {
+    if (project.blocked(event.toolName)) return { block: true, reason: "PM only. Use implan for all assignments." };
     const coordinator = goal?.plan?.workers && !goal.paused;
     if (!drafting && !coordinator) return;
     if (event.toolName === "write" || event.toolName === "edit") {
@@ -156,6 +167,7 @@ export default function (pi: ExtensionAPI) {
   pi.registerCommand("goal", {
     description: "Work toward a goal with automatic review (/goal <goal> | status | stop | resume)",
     handler: async (args, ctx) => {
+      if (project.enabled()) return ctx.ui.notify("Use /plan off before /goal.", "warning");
       const text = args.trim();
       if (text === "stop") {
         clear(ctx);
@@ -275,8 +287,9 @@ export default function (pi: ExtensionAPI) {
       drafting = false;
       delegation(false);
     }
+    if (event.aborted && project.enabled()) project.pause();
     if (event.aborted && goal && !goal.paused) pause(goal, ctx, "Interrupted.");
   });
-  pi.on("session_tree", (_event, ctx) => clear(ctx));
-  pi.on("session_shutdown", (_event, ctx) => clear(ctx));
+  pi.on("session_tree", (_event, ctx) => { clear(ctx); project.pause(); });
+  pi.on("session_shutdown", (event, ctx) => { clear(ctx); return project.close(event.reason === "reload"); });
 }

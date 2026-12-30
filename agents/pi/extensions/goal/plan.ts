@@ -65,7 +65,8 @@ Return at most 200 words: findings or changed paths, exact check commands and th
   const tools = pi.getActiveTools().filter(name => allowed.includes(name));
   if (!tools.length) throw new Error("No worker tools available");
   const args = ["-p", "--no-session", "--no-mcp", "--tools", tools.join(",")];
-  if (ctx.model) args.push("--model", `${ctx.model.provider}/${ctx.model.id}`, "--thinking", ctx.thinkingLevel);
+  if (ctx.model) args.push("--model", `${ctx.model.provider}/${ctx.model.id}`);
+  if (ctx.thinkingLevel) args.push("--thinking", ctx.thinkingLevel);
 
   const dir = mkdtempSync(join(tmpdir(), "pi-plan-"));
   try {
